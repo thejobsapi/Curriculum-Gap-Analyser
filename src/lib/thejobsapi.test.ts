@@ -3,6 +3,7 @@ import { citySuggestions, jobSource, searchUSJobs } from "./thejobsapi";
 import { analyzeGap } from "./analysis";
 
 const listing = {
+  id: 1,
   title: "Engineer", organization: "Example", description_text: "Build APIs with Python.",
   url: "https://example.org/job", remote: false,
   locations: [{ city: "Portland", state: "ME", label: "Portland, ME" }],
@@ -27,7 +28,7 @@ it("shares one keyless snapshot across pages, suggestions and analysis until ref
   vi.stubEnv("THEJOBSAPI_MODE", "sample").stubEnv("THEJOBSAPI_KEY", "unused")
     .stubEnv("RAPIDAPI_KEY", "unused").stubEnv("ANTHROPIC_API_KEY", "");
   const sample = { size: 2, next_refresh_at: "2026-01-02T00:00Z" };
-  const other = { ...listing, remote: true, locations: [{ city: "Portland", state: "OR", label: "Portland, OR" }] };
+  const other = { ...listing, id: 2, remote: true, locations: [{ city: "Portland", state: "OR", label: "Portland, OR" }] };
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ sample, jobs: [listing], next_cursor: "a+b" }))
     .mockResolvedValueOnce(Response.json({ sample, jobs: [other] }))
@@ -75,4 +76,21 @@ it("does not expose the upstream error body or retry against another provider", 
   await expect(searchUSJobs("Engineer", "Remote")).rejects.toThrow(/^The Jobs API search failed \(429\)\.$/);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(fetch.mock.calls[0][0]).toContain("remote=true");
+});
+
+it("does not cache a partial sample when pages repeat or end early", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2027-01-01T12:00Z"));
+  const sample = { size: 2, next_refresh_at: "2027-01-02T00:00Z" };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ sample, jobs: [listing] }))
+    .mockResolvedValueOnce(Response.json({ sample, jobs: [listing], next_cursor: "page2" }))
+    .mockResolvedValueOnce(Response.json({ sample, jobs: [listing] }))
+    .mockResolvedValueOnce(Response.json({ sample, jobs: [listing, { ...listing, id: 2 }] }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(citySuggestions("thejobsapi-sample")).rejects.toThrow(/incomplete/i);
+  await expect(citySuggestions("thejobsapi-sample")).rejects.toThrow(/incomplete/i);
+  expect(await citySuggestions("thejobsapi-sample")).toEqual(["Portland, ME"]);
+  expect(fetch).toHaveBeenCalledTimes(4);
 });

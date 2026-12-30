@@ -22,6 +22,7 @@ function liveKey() {
 }
 
 interface Listing {
+  id: number;
   title: string;
   organization: string;
   locations: { city?: string; state?: string; label?: string }[];
@@ -53,19 +54,23 @@ async function page(params: URLSearchParams, key?: string): Promise<Page> {
 // same daily snapshot for suggestions and matching, including namesake cities.
 async function loadSample() {
   const params = new URLSearchParams({ limit: "100" });
-  const jobs: Listing[] = [];
+  const jobs = new Map<number, Listing>();
   let expires = 0;
   while (true) {
     const { jobs: batch, sample, next_cursor } = await page(params);
     if (!sample || !Number.isFinite(sample.size)) throw new Error("Missing sample metadata.");
     const refresh = Date.parse(sample.next_refresh_at);
-    if (!Number.isFinite(refresh) || (jobs.length && refresh !== expires)) throw new Error("Sample refreshed. Please search again.");
+    if (!Number.isFinite(refresh) || (expires && refresh !== expires)) throw new Error("Sample refreshed. Please search again.");
     expires = refresh;
-    jobs.push(...batch);
-    if (!next_cursor || !batch.length || jobs.length >= sample.size) break;
+    const before = jobs.size;
+    for (const job of batch) jobs.set(job.id, job);
+    if (jobs.size === sample.size) break;
+    if (!next_cursor || jobs.size === before || jobs.size > sample.size) {
+      throw new Error("Incomplete sample. Please search again.");
+    }
     params.set("cursor", next_cursor);
   }
-  return { jobs, expires };
+  return { jobs: [...jobs.values()], expires };
 }
 
 let cached: Awaited<ReturnType<typeof loadSample>> | undefined;
